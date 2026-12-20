@@ -16,7 +16,7 @@
       const tiles = [
         { href: '#/payments/new', label: 'Add payment', icon: 'bx-plus-circle', note: 'Against an order, with receipt' },
         { href: '#/payments', label: 'Payments', icon: 'bx-wallet', note: 'Receipts & balances' },
-        { href: '#/invoices', label: 'Invoices', icon: 'bx-receipt', note: 'Final & custom invoices' },
+        { href: '#/invoices', label: 'Invoices', icon: 'bx-receipt', note: 'Final, custom & cancel invoices' },
         { href: '#/invoices/new', label: 'Custom invoice', icon: 'bx-store', note: 'Walk-in buyer' },
         { href: '#/expenses/new', label: 'Add expense', icon: 'bx-plus-circle', note: 'Purchase, rent, travel…' },
         { href: '#/expenses', label: 'Expenses', icon: 'bx-money-withdraw', note: 'Filter by month, category, vendor' },

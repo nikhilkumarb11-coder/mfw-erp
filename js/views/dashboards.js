@@ -85,7 +85,7 @@ Views.dashboards = (() => {
     return {
       allOrders, orders, custom, payments, rows,
       sales: U.round2(Reports.sum(orders, o => o.total) + Reports.sum(custom, i => i.total)),
-      collected: U.round2(Reports.sum(payments, p => p.amount) + Reports.sum(custom, i => i.total)),
+      collected: U.round2(Reports.sum(payments, p => Metrics.paymentValue(p)) + Reports.sum(custom, i => i.total)),
       pending: Reports.sum(rows, r => r.balance)
     };
   }
@@ -99,7 +99,7 @@ Views.dashboards = (() => {
   function monthlySales(months) {
     const d = salesData({ ignoreRange: true });
     const sales = Reports.groupSum([...d.orders.map(o => ({ m: monthOf(o.order_date), v: o.total })), ...d.custom.map(i => ({ m: monthOf(i.date), v: i.total }))], r => r.m, r => r.v);
-    const collected = Reports.groupSum([...d.payments.map(p => ({ m: monthOf(p.date), v: p.amount })), ...d.custom.map(i => ({ m: monthOf(i.date), v: i.total }))], r => r.m, r => r.v);
+    const collected = Reports.groupSum([...d.payments.map(p => ({ m: monthOf(p.date), v: Metrics.paymentValue(p) })), ...d.custom.map(i => ({ m: monthOf(i.date), v: i.total }))], r => r.m, r => r.v);
     return months.map(m => ({ month: m, sales: sales.get(m) || 0, collected: collected.get(m) || 0 }));
   }
 
@@ -181,7 +181,7 @@ Views.dashboards = (() => {
     const invoices = Store.list('Invoices').filter(i => {
       if (!inRange(i.date)) return false;
       if (!cust) return true;
-      const o = i.type === 'Order' ? Store.get('Orders', i.order_id) : null;
+      const o = (i.type === 'Order' || i.type === 'Cancel') ? Store.get('Orders', i.order_id) : null;
       return o && o.customer_id === cust;
     }).sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.invoice_no).localeCompare(String(b.invoice_no)));
     const buyer = i => i.type === 'Custom' ? i.buyer_name : (() => { const o = Store.get('Orders', i.order_id); return o ? customerName(o.customer_id) : i.buyer_name; })();
@@ -236,8 +236,8 @@ Views.dashboards = (() => {
           { label: 'Date', type: 'date', value: r => r.date },
           { label: 'Type', value: r => r.type },
           { label: 'Buyer', value: r => buyer(r) },
-          { label: 'Status', value: r => r.status === 'Void' ? 'Void' : 'Issued', cls: r => r.status === 'Void' ? 'text-danger' : '' },
-          { label: 'Amount', type: 'money', value: r => r.status === 'Void' ? 0 : r.total }
+          { label: 'Status', value: r => r.status === 'Void' ? 'Void' : r.type === 'Cancel' ? 'Cancelled' : 'Issued', cls: r => r.status === 'Void' || r.type === 'Cancel' ? 'text-danger' : '' },
+          { label: 'Amount', type: 'money', value: r => r.status === 'Void' ? 0 : r.type === 'Cancel' ? (Number(r.refund_amount) || 0) : r.total }
         ]
       }
     };

@@ -422,7 +422,10 @@ Views.orders = (() => {
     const allPayments = Store.list('Payments').filter(p => p.order_id === id)
       .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.created_at).localeCompare(String(b.created_at)));
     const payments = allPayments.filter(p => p.status !== 'Void');
-    const paid = U.round2(payments.reduce((s, p) => s + (Number(p.amount) || 0), 0));
+    const paid = U.round2(Metrics.paidFor(id));
+    const held = Math.max(0, paid);
+    const alreadyRefunded = U.round2(Metrics.refundedFor(id) + Metrics.voidedPaidFor(id));
+    const collectedGross = U.round2(Metrics.collectedGrossFor(id) + Metrics.voidedPaidFor(id));
     const total = U.round2(o.total);
     const balance = U.round2(total - paid);
     const state = Metrics.paymentState(total, paid);
@@ -431,19 +434,26 @@ Views.orders = (() => {
     const noun = event ? 'Event' : 'Order';
     const due = dueText(o);
     const invoice = Metrics.activeInvoiceFor(id);
+    const cancelInvoice = Metrics.cancelInvoiceFor(id);
     const invoiceChanged = invoice && Views.invoices.changedSince(invoice, o);
     const agreement = Views.agreements.forOrder(id);
     const quote = o.source_quotation_id ? Store.get('Quotations', o.source_quotation_id) : null;
+    const hasMoney = allPayments.some(p => p.status !== 'Refund');
 
     let invoiceBtn;
-    if (invoice) {
+    if (cancelled) {
+      invoiceBtn = cancelInvoice
+        ? `<a href="#/invoices/${encodeURIComponent(cancelInvoice.id)}" class="btn btn-outline-danger w-100 mt-2">
+            <i class="bx bx-receipt me-1"></i>View cancel invoice ${cancelInvoice.invoice_no ? U.esc(cancelInvoice.invoice_no) : ''}</a>`
+        : '<button class="btn btn-danger w-100 mt-2" id="cancel-invoice"><i class="bx bx-receipt me-1"></i>Generate cancel invoice</button>';
+    } else if (invoice) {
       invoiceBtn = `<a href="#/invoices/${encodeURIComponent(invoice.id)}" class="btn btn-success w-100 mt-2">
         <i class="bx bx-receipt me-1"></i>View invoice ${invoice.invoice_no ? U.esc(invoice.invoice_no) : ''}</a>`;
-    } else if (!cancelled && total > 0 && balance <= 0) {
+    } else if (total > 0 && balance <= 0) {
       invoiceBtn = '<button class="btn btn-success w-100 mt-2" id="final-invoice"><i class="bx bx-receipt me-1"></i>Generate final invoice</button>';
     } else {
       invoiceBtn = `<button class="btn btn-outline-secondary w-100 mt-2" disabled>
-        <i class="bx bx-receipt me-1"></i>Final invoice${!cancelled && balance > 0 ? ` · ${U.inr(balance)} pending` : ''}</button>`;
+        <i class="bx bx-receipt me-1"></i>Final invoice${balance > 0 ? ` · ${U.inr(balance)} pending` : ''}</button>`;
     }
 
     const itemsTable = event
@@ -460,7 +470,7 @@ Views.orders = (() => {
           </table>`;
 
     el.innerHTML = `
-      ${cancelled ? `<div class="alert alert-dark">This ${noun.toLowerCase()} is cancelled.</div>` : ''}
+      ${cancelled ? `<div class="alert alert-dark">This ${noun.toLowerCase()} is cancelled.${cancelInvoice && cancelInvoice.cancel_reason ? ` Reason: ${U.esc(cancelInvoice.cancel_reason)}.` : ''}${alreadyRefunded ? ` Refund ${U.inr(alreadyRefunded)}.` : ''}</div>` : ''}
       ${invoiceChanged ? `<div class="alert alert-warning d-flex gap-2"><i class="bx bx-error fs-5"></i>
         <div>This ${noun.toLowerCase()} changed after invoice ${U.esc(invoice.invoice_no || '')} was issued. Open the invoice and void it if a corrected one is needed.</div></div>` : ''}
       <div class="card mb-4">
@@ -471,7 +481,7 @@ Views.orders = (() => {
             ${c ? `<a href="#/customers/${encodeURIComponent(c.id)}" class="small">${U.esc(c.name)} · ${U.esc(c.contact_no)}</a>` : '<small class="text-muted">Unknown customer</small>'}
           </div>
           <a href="#/orders/${encodeURIComponent(id)}/edit" class="btn btn-sm btn-outline-primary"><i class="bx bx-edit-alt me-1"></i>Edit</a>
-          ${cancelled ? '' : `<button class="btn btn-sm btn-outline-danger" id="order-delete"><i class="bx bx-trash me-1"></i>${payments.length ? 'Cancel' : 'Delete'}</button>`}
+          ${cancelled ? '' : `<button class="btn btn-sm btn-outline-danger" id="order-delete"><i class="bx bx-trash me-1"></i>${hasMoney ? 'Cancel' : 'Delete'}</button>`}
         </div>
         <div class="card-body">
           <div class="row g-3 align-items-end">
@@ -504,7 +514,8 @@ Views.orders = (() => {
             <div class="card-body">
               <div class="money-row"><span>Total</span><strong>${U.inr(total)}</strong></div>
               <div class="money-row"><span>Paid</span><strong class="text-success">${U.inr(paid)}</strong></div>
-              <div class="money-row money-row-total"><span>Balance</span><strong class="${balance > 0 ? 'text-danger' : 'text-success'}">${U.inr(balance)}</strong></div>
+              ${alreadyRefunded ? `<div class="money-row"><span>Refunded</span><strong class="text-danger">${U.inr(alreadyRefunded)}</strong></div>` : ''}
+              <div class="money-row money-row-total"><span>Balance</span><strong class="${balance > 0 ? 'text-danger' : 'text-success'}">${cancelled ? '—' : U.inr(balance)}</strong></div>
               ${!cancelled && balance > 0 ? `<a href="#/payments/new/${encodeURIComponent(id)}" class="btn btn-primary w-100 mt-3"><i class="bx bx-plus me-1"></i>Add payment</a>` : ''}
               ${invoiceBtn}
               ${cancelled ? '' : `<a href="#/invoices/proforma/${encodeURIComponent(id)}" class="btn btn-outline-primary w-100 mt-2"><i class="bx bx-file me-1"></i>Proforma invoice</a>`}
@@ -519,49 +530,110 @@ Views.orders = (() => {
             ${allPayments.length ? `<div class="list-group list-group-flush">${allPayments.map(p => `
               <a href="#/payments/${encodeURIComponent(p.id)}" class="list-group-item list-group-item-action d-flex justify-content-between">
                 <div><div class="fw-semibold">${p.receipt_no ? U.esc(p.receipt_no) : '<span class="text-muted fst-italic">Saving…</span>'}
-                  ${p.status === 'Void' ? '<span class="badge bg-label-danger ms-1">Void</span>' : ''}</div>
+                  ${p.status === 'Void' ? '<span class="badge bg-label-danger ms-1">Void</span>' : p.status === 'Refund' ? '<span class="badge bg-label-warning ms-1">Refund</span>' : ''}</div>
                   <small class="text-muted">${U.fmtDate(p.date)}${p.note ? ' · ' + U.esc(p.note) : ''}</small></div>
-                <div class="fw-semibold ${p.status === 'Void' ? 'text-decoration-line-through text-muted' : ''}">${U.inr(p.amount)}</div>
+                <div class="fw-semibold ${p.status === 'Void' ? 'text-decoration-line-through text-muted' : p.status === 'Refund' ? 'text-danger' : ''}">${p.status === 'Refund' ? '−' : ''}${U.inr(p.amount)}</div>
               </a>`).join('')}</div>` : '<div class="card-body text-muted text-center">No payments yet.</div>'}
           </div>
         </div>
       </div>`;
 
-    /** Cancel with optional advance refund (voids payments so Collected drops). */
-    async function cancelWithRefundAsk() {
-      const ok = await UI.confirm({
-        title: `Cancel this ${noun.toLowerCase()}?`,
-        message: paid > 0
-          ? `${U.inr(paid)} has been collected. Next you’ll choose whether it was returned.`
-          : 'You can change the status back later if needed.',
-        confirmText: `Cancel ${noun.toLowerCase()}`
+    function askCancelDetails({ title, confirmText, maxRefund, fixedRefund }) {
+      return new Promise(resolve => {
+        const locked = fixedRefund != null;
+        const el = U.el(`
+          <div class="modal fade" tabindex="-1">
+            <div class="modal-dialog modal-dialog-centered">
+              <form class="modal-content" novalidate>
+                <div class="modal-header"><h5 class="modal-title">${U.esc(title)}</h5>
+                  <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
+                <div class="modal-body">
+                  <p class="small text-muted mb-3">${collectedGross > 0
+                    ? `${U.inr(collectedGross)} was collected. Refund cannot be more than ${U.inr(locked ? fixedRefund : maxRefund)}.`
+                    : 'No payment was collected. A cancel invoice will still be issued.'}</p>
+                  <label class="form-label" for="cancel-refund">Refund given *</label>
+                  <input class="form-control" id="cancel-refund" type="number" min="0" step="0.01" inputmode="decimal"
+                    value="${locked ? U.round2(fixedRefund) : 0}" ${locked ? 'disabled' : ''} required>
+                  <div class="invalid-feedback">Enter a refund from ₹0 to ${U.inr(locked ? fixedRefund : maxRefund)}.</div>
+                  <label class="form-label mt-3" for="cancel-reason">Reason *</label>
+                  <input class="form-control" id="cancel-reason" required maxlength="120" placeholder="e.g. Customer cancelled the event">
+                  <div class="invalid-feedback">Give a reason. It will be printed on the cancel invoice.</div>
+                </div>
+                <div class="modal-footer">
+                  <button type="button" class="btn btn-outline-secondary" data-bs-dismiss="modal">Go back</button>
+                  <button type="submit" class="btn btn-danger">${U.esc(confirmText)}</button>
+                </div>
+              </form>
+            </div>
+          </div>`);
+        document.body.appendChild(el);
+        const modal = new bootstrap.Modal(el);
+        const form = el.querySelector('form');
+        let result = null;
+        form.addEventListener('submit', e => {
+          e.preventDefault();
+          const reason = form.querySelector('#cancel-reason').value.trim();
+          const refund = locked ? U.round2(fixedRefund) : U.round2(form.querySelector('#cancel-refund').value);
+          const refundOk = refund >= 0 && refund <= (locked ? fixedRefund : maxRefund) + 0.001;
+          form.querySelector('#cancel-refund').setCustomValidity(refundOk ? '' : 'bad');
+          if (!reason || !refundOk) { form.classList.add('was-validated'); return; }
+          result = { reason, refundNow: locked ? 0 : refund, invoiceRefund: locked ? U.round2(fixedRefund) : U.round2(alreadyRefunded + refund) };
+          modal.hide();
+        });
+        el.addEventListener('shown.bs.modal', () => form.querySelector(locked ? '#cancel-reason' : '#cancel-refund').focus());
+        el.addEventListener('hidden.bs.modal', () => { el.remove(); resolve(result); });
+        modal.show();
       });
-      if (!ok) return false;
-      if (!(paid > 0)) {
-        await Store.save('Orders', { id, status: 'Cancelled' });
-        UI.toast(`${noun} cancelled`);
-        return true;
+    }
+
+    async function saveCancel({ reason, refundNow, invoiceRefund, markCancelled }) {
+      const entries = [];
+      if (invoice) {
+        entries.push(['Invoices', { id: invoice.id, status: 'Void', void_reason: `${noun} cancelled` }]);
       }
-      const choice = await UI.choose({
-        title: 'Was the advance returned?',
-        message: `If you returned ${U.inr(paid)} to the customer, it will be removed from Collected. If you kept it, it stays as income.`,
-        yesText: 'Returned — remove from income',
-        noText: 'Kept — stay as income',
-        danger: true
+      if (markCancelled) entries.push(['Orders', { id, status: 'Cancelled' }]);
+      if (refundNow > 0) {
+        entries.push(['Payments', {
+          order_id: id, date: U.today(), amount: refundNow, note: `Refund: ${reason}`, status: 'Refund'
+        }]);
+      }
+      const built = Views.invoices.cancelInvoiceEntries(o, {
+        refund: invoiceRefund, reason, paid: collectedGross
       });
-      if (choice == null) return false;
-      const entries = [['Orders', { id, status: 'Cancelled' }]];
-      if (choice === 'yes') {
-        if (invoice) {
-          entries.unshift(['Invoices', { id: invoice.id, status: 'Void', void_reason: `${noun} cancelled — advance refunded` }]);
-        }
-        payments.forEach(p => entries.push(['Payments', { id: p.id, status: 'Void' }]));
-      }
+      entries.push(...built.entries);
       await Store.saveMany(entries);
-      UI.toast(choice === 'yes'
-        ? `${noun} cancelled; ${U.inr(paid)} removed from Collected`
-        : `${noun} cancelled; ${U.inr(paid)} kept as income`);
+      return built.id;
+    }
+
+    /** Cancel, record any refund, deduct it from income, and issue the cancel invoice. */
+    async function cancelWithRefundAsk() {
+      const details = await askCancelDetails({
+        title: `Cancel this ${noun.toLowerCase()}?`,
+        confirmText: `Cancel ${noun.toLowerCase()}`,
+        maxRefund: held
+      });
+      if (!details) return false;
+      const invId = await saveCancel({ ...details, markCancelled: true });
+      UI.toast(details.invoiceRefund > 0
+        ? `${noun} cancelled; ${U.inr(details.invoiceRefund)} removed from Collected`
+        : `${noun} cancelled`);
+      location.hash = `#/invoices/${encodeURIComponent(invId)}`;
       return true;
+    }
+
+    async function generateCancelInvoice() {
+      const hasRefundRow = allPayments.some(p => p.status === 'Refund');
+      const lockRefund = hasRefundRow || (alreadyRefunded > 0 && !(held > 0));
+      const details = await askCancelDetails({
+        title: 'Generate cancel invoice',
+        confirmText: 'Generate cancel invoice',
+        maxRefund: held,
+        fixedRefund: lockRefund ? alreadyRefunded : null
+      });
+      if (!details) return;
+      const invId = await saveCancel({ ...details, markCancelled: false });
+      UI.toast('Cancel invoice created');
+      location.hash = `#/invoices/${encodeURIComponent(invId)}`;
     }
 
     el.querySelector('#status-select').addEventListener('change', async e => {
@@ -586,11 +658,12 @@ Views.orders = (() => {
       UI.toast('Final invoice created');
       location.hash = `#/invoices/${encodeURIComponent(invId)}`;
     });
+    const cancelInvBtn = el.querySelector('#cancel-invoice');
+    if (cancelInvBtn) cancelInvBtn.addEventListener('click', () => generateCancelInvoice());
     const del = el.querySelector('#order-delete');
     if (del) del.addEventListener('click', async () => {
-      if (payments.length) {
-        const done = await cancelWithRefundAsk();
-        if (done) location.hash = `#/orders/${encodeURIComponent(id)}`;
+      if (hasMoney) {
+        await cancelWithRefundAsk();
         return;
       }
       const ok = await UI.confirm({

@@ -12,7 +12,7 @@
  * full download (withData) and "batch" can carry the next pull (since).
  */
 
-const API_VERSION = '0.5.6';
+const API_VERSION = '0.5.7';
 const TOKEN_DAYS = 30;
 const SYNC_OVERLAP_MS = 15000;
 const MAX_LOGIN_FAILS = 8;
@@ -24,7 +24,7 @@ const SCHEMA = {
   Orders:         ['order_no', 'kind', 'customer_id', 'order_date', 'delivery_date', 'total', 'status', 'source_quotation_id', 'notes', 'include_notes_on_invoice'],
   OrderItems:     ['order_id', 'item_name', 'qty', 'rate', 'amount', 'sort'],
   Payments:       ['receipt_no', 'order_id', 'date', 'amount', 'note', 'status'],
-  Invoices:       ['invoice_no', 'type', 'order_id', 'buyer_name', 'buyer_contact', 'buyer_address', 'date', 'total', 'status', 'void_reason'],
+  Invoices:       ['invoice_no', 'type', 'order_id', 'buyer_name', 'buyer_contact', 'buyer_address', 'date', 'total', 'status', 'void_reason', 'refund_amount', 'cancel_reason', 'paid_amount'],
   InvoiceItems:   ['invoice_id', 'item_name', 'qty', 'rate', 'amount', 'sort'],
   Quotations:     ['quote_no', 'kind', 'customer_id', 'prospect_name', 'prospect_contact', 'date', 'total', 'status', 'converted_order_id', 'notes', 'terms_text'],
   QuotationItems: ['quotation_id', 'item_name', 'qty', 'rate', 'amount', 'sort'],
@@ -34,7 +34,7 @@ const SCHEMA = {
   Settings:       ['key', 'value']
 };
 
-const NUMERIC_FIELDS = { qty: 1, rate: 1, amount: 1, total: 1, sort: 1 };
+const NUMERIC_FIELDS = { qty: 1, rate: 1, amount: 1, total: 1, sort: 1, refund_amount: 1, paid_amount: 1 };
 const BOOLEAN_FIELDS = { is_deleted: 1, default_checked: 1, active: 1, include_notes_on_invoice: 1 };
 
 /** Fields the server assigns on create; clients can never set or change them. */
@@ -119,7 +119,10 @@ const VALIDATORS = {
         throw invalid_("A payment can't be changed or deleted. Void it and record a new one.");
       }
       if (prev.status === 'Void' && row.status !== 'Void') throw invalid_('A voided payment stays void');
-      if (row.status === 'Void' && prev.status !== 'Void' && activeInvoiceFor_(ctx, row.order_id)) {
+      if (prev.status === 'Refund' && row.status !== 'Refund' && row.status !== 'Void') {
+        throw invalid_('A refund can only be voided');
+      }
+      if (row.status === 'Void' && prev.status !== 'Void' && prev.status !== 'Refund' && activeInvoiceFor_(ctx, row.order_id)) {
         throw invalid_('This order has a final invoice. Void the invoice first.');
       }
       return;
@@ -128,6 +131,15 @@ const VALIDATORS = {
     if (!(row.amount > 0)) throw invalid_('Payment amount must be more than 0');
     const order = findRow_(ctx, 'Orders', row.order_id);
     if (!order || order.is_deleted) throw invalid_('Order not found');
+    if (row.status === 'Refund') {
+      if (order.status !== 'Cancelled') throw invalid_('A refund can only be recorded on a cancelled order');
+      if (activeRefundFor_(ctx, row.order_id)) throw invalid_('This order already has a refund');
+      const held = paidForOrder_(ctx, row.order_id);
+      if (row.amount > held + 0.001) throw invalid_('Refund ₹' + row.amount + ' is more than the ₹' + held + ' still held');
+      row.status = 'Refund';
+      return;
+    }
+    if (order.status === 'Cancelled') throw invalid_('This order is cancelled');
     const balance = round2_(Number(order.total) - paidForOrder_(ctx, row.order_id));
     if (row.amount > balance + 0.001) throw invalid_('Payment ₹' + row.amount + ' is more than the balance of ₹' + balance);
     row.status = '';
@@ -146,6 +158,10 @@ const VALIDATORS = {
     }
     row.status = 'Issued';
     row.void_reason = '';
+    if (row.type !== 'Cancel') {
+      row.refund_amount = 0;
+      row.cancel_reason = '';
+    }
     if (row.type === 'Order') {
       const order = findRow_(ctx, 'Orders', row.order_id);
       if (!order || order.is_deleted) throw invalid_('Order not found');
@@ -156,10 +172,35 @@ const VALIDATORS = {
       if (pending > 0.001) throw invalid_('₹' + pending + ' is still pending on this order');
       if (activeInvoiceFor_(ctx, row.order_id)) throw invalid_('This order already has a final invoice');
       row.total = total;
+      row.paid_amount = total;
     } else if (row.type === 'Custom') {
       row.order_id = '';
       if (!row.buyer_name) throw invalid_('Buyer name is required');
       if (!(row.total > 0)) throw invalid_('Invoice total must be more than 0');
+      row.refund_amount = 0;
+      row.cancel_reason = '';
+      row.paid_amount = round2_(row.total);
+    } else if (row.type === 'Cancel') {
+      const order = findRow_(ctx, 'Orders', row.order_id);
+      if (!order || order.is_deleted) throw invalid_('Order not found');
+      if (order.status !== 'Cancelled') throw invalid_('A cancel invoice needs a cancelled order');
+      if (activeCancelInvoiceFor_(ctx, row.order_id)) throw invalid_('This order already has a cancel invoice');
+      if (!row.cancel_reason) throw invalid_('Give a reason for the cancellation');
+      const refund = round2_(row.refund_amount);
+      if (refund < 0) throw invalid_("Refund can't be negative");
+      const collected = collectedGross_(ctx, row.order_id);
+      const voided = voidedPaid_(ctx, row.order_id);
+      const refunded = round2_(refundedFor_(ctx, row.order_id) + voided);
+      if (refund > collected + voided + 0.001) {
+        throw invalid_('Refund ₹' + refund + ' is more than the ₹' + round2_(collected + voided) + ' already paid');
+      }
+      if (Math.abs(refund - refunded) > 0.001) {
+        throw invalid_('Refund on the cancel invoice must match the refund recorded');
+      }
+      row.total = round2_(order.total);
+      row.refund_amount = refund;
+      row.paid_amount = round2_(collected + voided);
+      row.cancel_reason = String(row.cancel_reason).trim();
     } else {
       throw invalid_('Unknown invoice type');
     }
@@ -230,6 +271,18 @@ function activeInvoiceFor_(ctx, orderId) {
   });
 }
 
+function activeCancelInvoiceFor_(ctx, orderId) {
+  return tableCtx_(ctx, 'Invoices').rows.some(function (i) {
+    return i.type === 'Cancel' && i.order_id === orderId && !i.is_deleted && i.status !== 'Void';
+  });
+}
+
+function activeRefundFor_(ctx, orderId) {
+  return tableCtx_(ctx, 'Payments').rows.some(function (p) {
+    return p.order_id === orderId && !p.is_deleted && p.status === 'Refund';
+  });
+}
+
 function round2_(n) {
   return Math.round((Number(n) || 0) * 100) / 100;
 }
@@ -248,6 +301,34 @@ function findRow_(ctx, table, id) {
 function paidForOrder_(ctx, orderId) {
   const sum = tableCtx_(ctx, 'Payments').rows.reduce(function (s, p) {
     if (p.order_id !== orderId || p.is_deleted || p.status === 'Void') return s;
+    const amt = Number(p.amount) || 0;
+    return s + (p.status === 'Refund' ? -amt : amt);
+  }, 0);
+  return Math.round(sum * 100) / 100;
+}
+
+/** Payments still counting as received (excludes voids and refunds). */
+function collectedGross_(ctx, orderId) {
+  const sum = tableCtx_(ctx, 'Payments').rows.reduce(function (s, p) {
+    if (p.order_id !== orderId || p.is_deleted || p.status === 'Void' || p.status === 'Refund') return s;
+    return s + (Number(p.amount) || 0);
+  }, 0);
+  return Math.round(sum * 100) / 100;
+}
+
+/** Old cancel path voided receipts to remove income; those amounts count as already refunded. */
+function voidedPaid_(ctx, orderId) {
+  const sum = tableCtx_(ctx, 'Payments').rows.reduce(function (s, p) {
+    if (p.order_id !== orderId || p.is_deleted || p.status !== 'Void') return s;
+    if (String(p.note || '').indexOf('Refund') === 0) return s;
+    return s + (Number(p.amount) || 0);
+  }, 0);
+  return Math.round(sum * 100) / 100;
+}
+
+function refundedFor_(ctx, orderId) {
+  const sum = tableCtx_(ctx, 'Payments').rows.reduce(function (s, p) {
+    if (p.order_id !== orderId || p.is_deleted || p.status !== 'Refund') return s;
     return s + (Number(p.amount) || 0);
   }, 0);
   return Math.round(sum * 100) / 100;
@@ -263,7 +344,8 @@ function doGet() {
     // Lets you confirm the live deploy actually includes Order/Event fields.
     features: {
       orderKind: SCHEMA.Orders.indexOf('kind') !== -1,
-      quotationTerms: SCHEMA.Quotations.indexOf('terms_text') !== -1
+      quotationTerms: SCHEMA.Quotations.indexOf('terms_text') !== -1,
+      cancelInvoice: SCHEMA.Invoices.indexOf('refund_amount') !== -1
     }
   });
 }
@@ -784,9 +866,9 @@ function repairColumns() {
   const ss = activeSpreadsheetOrThrow_();
   PropertiesService.getScriptProperties().setProperty('SHEET_ID', ss.getId());
 
-  if (SCHEMA.Orders.indexOf('kind') === -1 || SCHEMA.Quotations.indexOf('terms_text') === -1) {
+  if (SCHEMA.Orders.indexOf('kind') === -1 || SCHEMA.Quotations.indexOf('terms_text') === -1 || SCHEMA.Invoices.indexOf('refund_amount') === -1) {
     throw new Error(
-      'This Code.gs is missing Order/Event fields (API ' + API_VERSION + ').\n' +
+      'This Code.gs is missing required fields (API ' + API_VERSION + ').\n' +
       'Paste the full file from GitHub main, Save, Deploy a New version, then run repairColumns again.'
     );
   }
@@ -816,6 +898,9 @@ function repairColumns() {
   total += forceHeader_(ss.getSheetByName('Orders'), 'kind');
   total += forceHeader_(ss.getSheetByName('Quotations'), 'kind');
   total += forceHeader_(ss.getSheetByName('Quotations'), 'terms_text');
+  total += forceHeader_(ss.getSheetByName('Invoices'), 'refund_amount');
+  total += forceHeader_(ss.getSheetByName('Invoices'), 'cancel_reason');
+  total += forceHeader_(ss.getSheetByName('Invoices'), 'paid_amount');
 
   SpreadsheetApp.flush();
   const msg = 'Sheet: ' + ss.getName() + '\nAPI ' + API_VERSION +

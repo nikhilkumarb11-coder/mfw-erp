@@ -11,9 +11,12 @@ Views.invoices = (() => {
   let shown = PAGE;
 
   const invNo = i => i.invoice_no ? U.esc(i.invoice_no) : '<span class="text-muted fst-italic">Assigning…</span>';
+  const typeLabel = i => i.type === 'Custom' ? 'Custom' : i.type === 'Cancel' ? 'Cancel' : 'Order';
   const statusBadge = i => i.status === 'Void'
     ? '<span class="badge bg-label-danger">Void</span>'
-    : '<span class="badge bg-label-success">Paid</span>';
+    : i.type === 'Cancel'
+      ? '<span class="badge bg-label-danger">Cancelled</span>'
+      : '<span class="badge bg-label-success">Paid</span>';
 
   /** Issues the final invoice for a fully paid order, copying its items as they are now. */
   async function createForOrder(order) {
@@ -31,6 +34,32 @@ Views.invoices = (() => {
     return id;
   }
 
+  /** Rows for a cancel invoice, so cancel + refund + invoice can be saved in one batch. */
+  function cancelInvoiceEntries(order, { refund, reason, paid }) {
+    const c = Store.get('Customers', order.customer_id) || {};
+    const items = Store.list('OrderItems').filter(i => i.order_id === order.id)
+      .sort((a, b) => (Number(a.sort) || 0) - (Number(b.sort) || 0));
+    const id = U.uuid();
+    return {
+      id,
+      entries: [
+        ['Invoices', {
+          id, type: 'Cancel', order_id: order.id, date: U.today(), total: U.round2(order.total), status: 'Issued',
+          buyer_name: c.company_name || c.name || '', buyer_contact: c.contact_no || '', buyer_address: c.location || '',
+          refund_amount: U.round2(refund), cancel_reason: String(reason || '').trim(), paid_amount: U.round2(paid)
+        }],
+        ...items.map((it, i) => ['InvoiceItems', { invoice_id: id, item_name: it.item_name, qty: it.qty, rate: it.rate, amount: it.amount, sort: i }])
+      ]
+    };
+  }
+
+  /** Issues the cancel invoice for a cancelled order, copying its items as they are now. */
+  async function createCancelForOrder(order, opts) {
+    const { id, entries } = cancelInvoiceEntries(order, opts);
+    await Store.saveMany(entries);
+    return id;
+  }
+
   /** True when the order's items or total no longer match what the invoice captured. */
   function changedSince(inv, order) {
     if (U.round2(inv.total) !== U.round2(order.total)) return true;
@@ -43,7 +72,7 @@ Views.invoices = (() => {
   // ───── List ─────
 
   function renderList(el) {
-    const tabs = ['All', 'Order', 'Custom', 'Void'];
+    const tabs = ['All', 'Order', 'Custom', 'Cancel', 'Void'];
     el.innerHTML = `
       <div class="d-flex flex-wrap gap-2 align-items-center mb-3">
         <div class="input-group input-group-merge flex-grow-1 list-search">
@@ -53,7 +82,7 @@ Views.invoices = (() => {
         <a href="#/invoices/new" class="btn btn-primary"><i class="bx bx-plus me-1"></i>Custom invoice</a>
       </div>
       <div class="filter-pills mb-3" id="inv-filters">
-        ${tabs.map(t => `<button type="button" class="btn btn-sm ${t === filter ? 'btn-primary' : 'btn-outline-secondary'}" data-filter="${t}">${t === 'Order' ? 'Order invoices' : t === 'Custom' ? 'Custom' : t}</button>`).join('')}
+        ${tabs.map(t => `<button type="button" class="btn btn-sm ${t === filter ? 'btn-primary' : 'btn-outline-secondary'}" data-filter="${t}">${t === 'Order' ? 'Order invoices' : t === 'Cancel' ? 'Cancel' : t === 'Custom' ? 'Custom' : t}</button>`).join('')}
       </div>
       <div id="inv-results"></div>`;
     const input = el.querySelector('#inv-search');
@@ -101,7 +130,7 @@ Views.invoices = (() => {
                 <td class="fw-semibold">${invNo(i)}</td>
                 <td>${U.fmtDate(i.date)}</td>
                 <td>${U.esc(i.buyer_name)}</td>
-                <td>${i.type === 'Custom' ? 'Custom' : 'Order'}</td>
+                <td>${typeLabel(i)}</td>
                 <td>${statusBadge(i)}</td>
                 <td class="text-end fw-semibold ${amtCls(i)}">${U.inr(i.total)}</td></tr>`).join('')}
             </tbody>
@@ -112,7 +141,7 @@ Views.invoices = (() => {
         <a href="#/invoices/${encodeURIComponent(i.id)}" class="list-group-item list-group-item-action d-flex justify-content-between gap-2">
           <div class="min-w-0">
             <div class="fw-semibold text-truncate">${U.esc(i.buyer_name)}</div>
-            <small class="text-muted">${invNo(i)} · ${U.fmtDate(i.date)} · ${i.type === 'Custom' ? 'Custom' : 'Order'}</small>
+            <small class="text-muted">${invNo(i)} · ${U.fmtDate(i.date)} · ${typeLabel(i)}</small>
             <div class="mt-1">${statusBadge(i)}</div>
           </div>
           <div class="fw-semibold flex-shrink-0 ${amtCls(i)}">${U.inr(i.total)}</div>
@@ -205,10 +234,11 @@ Views.invoices = (() => {
   function renderInvoice(el, id) {
     const inv = Store.get('Invoices', id);
     if (!inv || inv.is_deleted) { Views.notfound.render(el); return; }
-    const order = inv.type === 'Order' ? Store.get('Orders', inv.order_id) : null;
+    const order = (inv.type === 'Order' || inv.type === 'Cancel') ? Store.get('Orders', inv.order_id) : null;
     const isVoid = inv.status === 'Void';
+    const isCancel = inv.type === 'Cancel';
     const waiting = !inv.invoice_no ? 'Waiting for the invoice number from the server…' : '';
-    const changed = !isVoid && order && changedSince(inv, order);
+    const changed = !isVoid && !isCancel && order && changedSince(inv, order);
 
     el.innerHTML = `
       ${changed ? `<div class="alert alert-warning d-flex gap-2"><i class="bx bx-error fs-5"></i>
@@ -217,8 +247,8 @@ Views.invoices = (() => {
         <div class="card-header d-flex align-items-center gap-2 flex-wrap">
           <a href="${order ? `#/orders/${encodeURIComponent(order.id)}` : '#/invoices'}" class="btn btn-icon btn-sm btn-text-secondary" aria-label="Back"><i class="bx bx-arrow-back"></i></a>
           <div class="me-auto min-w-0">
-            <h5 class="mb-0">Invoice ${invNo(inv)} ${isVoid ? '<span class="badge bg-danger ms-1">Void</span>' : ''}</h5>
-            <small class="text-muted">${U.esc(inv.buyer_name)} · ${U.inr(inv.total)} · ${U.fmtDate(inv.date)} · ${inv.type === 'Custom' ? 'Custom' : `Order ${U.esc(order ? order.order_no : '')}`}</small>
+            <h5 class="mb-0">${isCancel ? 'Cancel invoice' : 'Invoice'} ${invNo(inv)} ${isVoid ? '<span class="badge bg-danger ms-1">Void</span>' : isCancel ? '<span class="badge bg-danger ms-1">Cancelled</span>' : ''}</h5>
+            <small class="text-muted">${U.esc(inv.buyer_name)} · ${U.inr(isCancel ? inv.refund_amount : inv.total)} · ${U.fmtDate(inv.date)} · ${inv.type === 'Custom' ? 'Custom' : `${order && order.kind === 'Event' ? 'Event' : 'Order'} ${U.esc(order ? order.order_no : '')}`}</small>
           </div>
           <div class="d-flex gap-2 flex-wrap">
             ${Docs.actionsHtml()}
@@ -226,6 +256,7 @@ Views.invoices = (() => {
           </div>
         </div>
         ${waiting ? `<div class="card-body py-2 small text-muted"><span class="spinner-border spinner-border-sm me-1"></span>${waiting}</div>` : ''}
+        ${isCancel && inv.cancel_reason ? `<div class="card-body py-2 small">Reason: ${U.esc(inv.cancel_reason)}${inv.refund_amount ? ` · Refund ${U.inr(inv.refund_amount)}` : ''}</div>` : ''}
         ${isVoid && inv.void_reason ? `<div class="card-body py-2 small text-danger">Voided: ${U.esc(inv.void_reason)}</div>` : ''}
       </div>
       <div id="doc-preview"></div>`;
@@ -244,7 +275,7 @@ Views.invoices = (() => {
             <div class="modal-header"><h5 class="modal-title">Void invoice ${U.esc(inv.invoice_no)}?</h5>
               <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
             <div class="modal-body">
-              <p class="small text-muted">The number stays on record marked VOID. ${inv.type === 'Order' ? 'You can then issue a new invoice from the order.' : ''}</p>
+              <p class="small text-muted">The number stays on record marked VOID. ${inv.type === 'Order' ? 'You can then issue a new invoice from the order.' : inv.type === 'Cancel' ? 'You can then issue a new cancel invoice from the cancelled order.' : ''}</p>
               <label class="form-label" for="void-reason">Reason *</label>
               <input class="form-control" id="void-reason" required maxlength="120" placeholder="e.g. Wrong item quantity">
               <div class="invalid-feedback">Give a reason.</div>
@@ -296,6 +327,8 @@ Views.invoices = (() => {
   return {
     title: 'Invoices',
     createForOrder,
+    createCancelForOrder,
+    cancelInvoiceEntries,
     changedSince,
     refreshOn: params => params[0] === 'new' ? null : ['Invoices', 'InvoiceItems', 'Orders', 'OrderItems', 'Payments', 'Customers', 'Settings'],
 

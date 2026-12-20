@@ -67,7 +67,7 @@ const Docs = (() => {
 
   /** Non-void payments of an order in the order they were made. */
   function orderPayments(orderId) {
-    return Store.list('Payments').filter(p => p.order_id === orderId && p.status !== 'Void')
+    return Store.list('Payments').filter(p => p.order_id === orderId && p.status !== 'Void' && p.status !== 'Refund')
       .sort((a, b) => String(a.date).localeCompare(String(b.date)) || String(a.created_at).localeCompare(String(b.created_at)));
   }
 
@@ -125,7 +125,8 @@ const Docs = (() => {
   }
 
   function invoice(inv) {
-    const order = inv.type === 'Order' ? Store.get('Orders', inv.order_id) : null;
+    const isCancel = inv.type === 'Cancel';
+    const order = (inv.type === 'Order' || isCancel) ? Store.get('Orders', inv.order_id) : null;
     const c = order ? Store.get('Customers', order.customer_id) : null;
     const total = U.round2(inv.total);
     const isVoid = inv.status === 'Void';
@@ -133,21 +134,31 @@ const Docs = (() => {
       ? customerTo(c)
       : { name: inv.buyer_name, address: inv.buyer_address, phone: inv.buyer_contact };
     const meta = [['Invoice No', inv.invoice_no || 'Pending'], ['Date', U.fmtDate(inv.date)]];
-    if (order) meta.push(['Order No', order.order_no || '—']);
+    if (order) meta.push([order.kind === 'Event' ? 'Event No' : 'Order No', order.order_no || '—']);
     const orderNote = orderNotesNote(order);
     const voidNote = isVoid && inv.void_reason ? `Voided: ${inv.void_reason}` : '';
+    const cancelReason = isCancel && inv.cancel_reason ? `Reason: ${inv.cancel_reason}` : '';
+    const paid = U.round2(inv.paid_amount != null && inv.paid_amount !== '' ? inv.paid_amount : total);
+    const refund = U.round2(inv.refund_amount);
+    const retained = U.round2(Math.max(0, paid - refund));
     return {
-      kind: 'invoice', size: 'a4', title: 'Invoice',
-      fileName: `Invoice-${String(inv.invoice_no || 'pending').replace(/\//g, '-')}`,
+      kind: 'invoice', size: 'a4', title: isCancel ? 'Cancel Invoice' : 'Invoice',
+      fileName: `${isCancel ? 'Cancel-Invoice' : 'Invoice'}-${String(inv.invoice_no || 'pending').replace(/\//g, '-')}`,
       meta, to,
       items: itemsFor('InvoiceItems', 'invoice_id', inv.id),
-      totals: [['Total Amount', total], ['Amount Paid', total], ['Due Amount', 0, 'grand']],
-      words: total,
+      totals: isCancel
+        ? [['Total Amount', total], ['Amount Paid', paid], ['Refund Given', refund], ['Amount Retained', retained, 'grand']]
+        : [['Total Amount', total], ['Amount Paid', total], ['Due Amount', 0, 'grand']],
+      words: isCancel ? refund : total,
       terms: true,
-      stamp: isVoid ? 'void' : 'paid',
-      note: [orderNote, voidNote].filter(Boolean).join('\n'),
-      phone: inv.buyer_contact,
-      message: `Dear ${inv.buyer_name}, please find attached invoice ${inv.invoice_no} dated ${U.fmtDate(inv.date)} for ₹${U.money(total)}. Thank you for your business!`
+      stamp: isVoid ? 'void' : isCancel ? 'cancelled' : 'paid',
+      note: [orderNote, cancelReason, voidNote].filter(Boolean).join('\n'),
+      phone: inv.buyer_contact || (c && c.contact_no),
+      message: isCancel
+        ? `Dear ${inv.buyer_name}, please find attached cancel invoice ${inv.invoice_no} dated ${U.fmtDate(inv.date)}` +
+          `${order ? ` for ${order.kind === 'Event' ? 'event' : 'order'} ${order.order_no || ''}` : ''}.` +
+          ` Refund ₹${U.money(refund)}.` + (inv.cancel_reason ? ` Reason: ${inv.cancel_reason}.` : '')
+        : `Dear ${inv.buyer_name}, please find attached invoice ${inv.invoice_no} dated ${U.fmtDate(inv.date)} for ₹${U.money(total)}. Thank you for your business!`
     };
   }
 
@@ -156,23 +167,27 @@ const Docs = (() => {
     const c = order ? Store.get('Customers', order.customer_id) : null;
     const total = U.round2(order ? order.total : 0);
     const isVoid = payment.status === 'Void';
+    const isRefund = payment.status === 'Refund' || String(payment.note || '').indexOf('Refund') === 0;
     const list = orderPayments(payment.order_id);
-    const upto = isVoid ? list : list.slice(0, list.findIndex(p => p.id === payment.id) + 1);
-    const paidSoFar = U.round2(upto.reduce((s, p) => s + (Number(p.amount) || 0), 0));
+    const upto = isVoid || isRefund ? list : list.slice(0, list.findIndex(p => p.id === payment.id) + 1);
+    const paidSoFar = U.round2(upto.reduce((s, p) => s + (Number(p.amount) || 0), 0) - (isRefund && !isVoid ? U.round2(payment.amount) : 0));
     const amount = U.round2(payment.amount);
     return {
-      kind: 'receipt', size: 'a5', title: 'Payment Receipt',
-      fileName: `Receipt-${payment.receipt_no || 'pending'}`,
+      kind: 'receipt', size: 'a5', title: isRefund ? 'Refund Receipt' : 'Payment Receipt',
+      fileName: `${isRefund ? 'Refund' : 'Receipt'}-${payment.receipt_no || 'pending'}`,
       meta: [['Receipt No', payment.receipt_no || 'Pending'], ['Date', U.fmtDate(payment.date)], ['Order No', order ? order.order_no || '—' : '—']],
       to: customerTo(c),
       amount,
       totals: [['Order Total', total], ['Paid till date', paidSoFar], ['Balance', U.round2(total - paidSoFar), 'grand']],
       words: amount,
-      stamp: isVoid ? 'void' : null,
+      stamp: isVoid ? 'void' : isRefund ? 'cancelled' : null,
       note: payment.note,
       phone: c && c.contact_no,
-      message: `Dear ${c ? c.name : 'Customer'}, we have received ₹${U.money(amount)} on ${U.fmtDate(payment.date)} towards order ${order ? order.order_no : ''}` +
-        ` (receipt ${payment.receipt_no}). Balance: ₹${U.money(total - paidSoFar)}. Thank you!`
+      message: isRefund
+        ? `Dear ${c ? c.name : 'Customer'}, we have refunded ₹${U.money(amount)} on ${U.fmtDate(payment.date)} towards ${order && order.kind === 'Event' ? 'event' : 'order'} ${order ? order.order_no : ''}` +
+          ` (receipt ${payment.receipt_no}).`
+        : `Dear ${c ? c.name : 'Customer'}, we have received ₹${U.money(amount)} on ${U.fmtDate(payment.date)} towards order ${order ? order.order_no : ''}` +
+          ` (receipt ${payment.receipt_no}). Balance: ₹${U.money(total - paidSoFar)}. Thank you!`
     };
   }
 
@@ -274,7 +289,8 @@ const Docs = (() => {
 
   function render(d) {
     const p = profile();
-    const stamp = d.stamp === 'void' ? '<div class="doc-void">VOID</div>' : '';
+    const stamp = d.stamp === 'void' ? '<div class="doc-void">VOID</div>'
+      : d.stamp === 'cancelled' ? '<div class="doc-cancelled">CANCELLED</div>' : '';
     const paidStamp = d.stamp === 'paid' ? '<div class="doc-stamp">PAID</div>' : '';
     const head = `
       ${d.header === 'firm' ? firmHeader() : '<img class="doc-letterhead" src="assets/letterhead.jpg" alt=""><div class="doc-rule"></div>'}
@@ -290,15 +306,15 @@ const Docs = (() => {
         <div class="doc-page doc-a5">${head}${stamp}
           <div class="doc-parties">${partyHtml(d)}</div>
           <div class="doc-amount-box">
-            <div class="doc-label">Amount received</div>
+            <div class="doc-label">${d.stamp === 'cancelled' ? 'Amount refunded' : 'Amount received'}</div>
             <div class="doc-amount">Rs. ${U.money(d.amount)}</div>
             <div class="doc-words-inline">${U.inWords(d.words)}</div>
           </div>
           ${totalsHtml(d)}
           ${d.note ? `<div class="doc-note">Note: ${U.esc(d.note)}</div>` : ''}
           <div class="doc-spacer"></div>
-          <div class="doc-bottom"><div class="doc-thanks">Thank you for your payment.</div>${sign}</div>
-          <div class="doc-foot">This is a computer-generated receipt.</div>
+          <div class="doc-bottom"><div class="doc-thanks">${d.stamp === 'cancelled' ? 'Refund recorded against this cancellation.' : 'Thank you for your payment.'}</div>${sign}</div>
+          <div class="doc-foot">This is a computer-generated ${d.stamp === 'cancelled' ? 'refund receipt' : 'receipt'}.</div>
         </div>`;
     }
 
@@ -382,7 +398,7 @@ const Docs = (() => {
           </div>
           ${sign}
         </div>
-        <div class="doc-foot">${p.footer ? U.esc(p.footer) + ' · ' : ''}This is a computer-generated ${{ proforma: 'proforma invoice', quotation: 'quotation' }[d.kind] || 'invoice'}.</div>
+        <div class="doc-foot">${p.footer ? U.esc(p.footer) + ' · ' : ''}This is a computer-generated ${{ proforma: 'proforma invoice', quotation: 'quotation' }[d.kind] || (d.stamp === 'cancelled' ? 'cancel invoice' : 'invoice')}.</div>
       </div>`;
   }
 

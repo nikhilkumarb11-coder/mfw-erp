@@ -826,6 +826,20 @@ body:has(.form-card) .fab-wrap { display: none; }
   pointer-events: none;
 }
 .doc-a5 .doc-void { font-size: 110px; }
+.doc-cancelled {
+  position: absolute;
+  top: 48%;
+  left: 50%;
+  color: #b91c1c;
+  font-size: 92px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  opacity: 0.16;
+  transform: translate(-50%, -50%) rotate(-30deg);
+  pointer-events: none;
+  white-space: nowrap;
+}
+.doc-a5 .doc-cancelled { font-size: 64px; }
 
 /* Agreement firm header (Twinkle Star Traders), rebuilt from the printed letterhead */
 .fh { margin-bottom: 2px; }

@@ -61,7 +61,10 @@ Views.payments = (() => {
         <i class="bx bx-wallet display-6 d-block mb-2"></i>${q ? 'No payments match.' : 'No payments yet.'}</div></div>`;
       return;
     }
-    const voidCls = r => r.p.status === 'Void' ? 'text-decoration-line-through text-muted' : '';
+    const voidCls = r => r.p.status === 'Void' ? 'text-decoration-line-through text-muted' : r.p.status === 'Refund' ? 'text-danger' : '';
+    const payBadge = p => p.status === 'Void' ? '<span class="badge bg-label-danger ms-1">Void</span>'
+      : p.status === 'Refund' ? '<span class="badge bg-label-warning ms-1">Refund</span>' : '';
+    const payAmt = p => `${p.status === 'Refund' ? '−' : ''}${U.inr(p.amount)}`;
     box.innerHTML = `
       <div class="card d-none d-md-block">
         <div class="table-responsive">
@@ -69,12 +72,12 @@ Views.payments = (() => {
             <thead><tr><th>Receipt</th><th>Date</th><th>Customer</th><th>Order</th><th>Note</th><th class="text-end">Amount</th></tr></thead>
             <tbody>${list.map(r => `
               <tr class="row-link" data-href="#/payments/${encodeURIComponent(r.p.id)}">
-                <td class="fw-semibold">${receiptNo(r.p)} ${r.p.status === 'Void' ? '<span class="badge bg-label-danger ms-1">Void</span>' : ''}</td>
+                <td class="fw-semibold">${receiptNo(r.p)} ${payBadge(r.p)}</td>
                 <td>${U.fmtDate(r.p.date)}</td>
                 <td>${U.esc(r.name)}</td>
                 <td>${U.esc(r.orderNo)}</td>
                 <td class="text-muted">${U.esc(r.p.note)}</td>
-                <td class="text-end fw-semibold ${voidCls(r)}">${U.inr(r.p.amount)}</td></tr>`).join('')}
+                <td class="text-end fw-semibold ${voidCls(r)}">${payAmt(r.p)}</td></tr>`).join('')}
             </tbody>
           </table>
         </div>
@@ -84,9 +87,9 @@ Views.payments = (() => {
           <div class="min-w-0">
             <div class="fw-semibold text-truncate">${U.esc(r.name)}</div>
             <small class="text-muted">${receiptNo(r.p)} · ${U.esc(r.orderNo)} · ${U.fmtDate(r.p.date)}</small>
-            ${r.p.status === 'Void' ? '<div><span class="badge bg-label-danger">Void</span></div>' : ''}
+            ${r.p.status === 'Void' ? '<div><span class="badge bg-label-danger">Void</span></div>' : r.p.status === 'Refund' ? '<div><span class="badge bg-label-warning">Refund</span></div>' : ''}
           </div>
-          <div class="fw-semibold flex-shrink-0 ${voidCls(r)}">${U.inr(r.p.amount)}</div>
+          <div class="fw-semibold flex-shrink-0 ${voidCls(r)}">${payAmt(r.p)}</div>
         </a>`).join('')}</div></div>
       ${total > shown ? `<div class="text-center mt-3"><button class="btn btn-outline-secondary" id="pay-more">Show more (${total - shown} left)</button></div>` : ''}
       <p class="text-muted small text-center mt-3 mb-0">${total} payment${total === 1 ? '' : 's'}</p>`;
@@ -224,6 +227,7 @@ Views.payments = (() => {
     if (!p || p.is_deleted) { Views.notfound.render(el); return; }
     const info = orderInfo(p.order_id);
     const isVoid = p.status === 'Void';
+    const isRefund = p.status === 'Refund';
     const invoice = Metrics.activeInvoiceFor(p.order_id);
     const waiting = !p.receipt_no ? 'Waiting for the receipt number from the server…' : '';
 
@@ -232,12 +236,12 @@ Views.payments = (() => {
         <div class="card-header d-flex align-items-center gap-2 flex-wrap">
           <a href="${info.o ? `#/orders/${encodeURIComponent(p.order_id)}` : '#/payments'}" class="btn btn-icon btn-sm btn-text-secondary" aria-label="Back"><i class="bx bx-arrow-back"></i></a>
           <div class="me-auto min-w-0">
-            <h5 class="mb-0">Receipt ${receiptNo(p)} ${isVoid ? '<span class="badge bg-danger ms-1">Void</span>' : ''}</h5>
+            <h5 class="mb-0">${isRefund ? 'Refund' : 'Receipt'} ${receiptNo(p)} ${isVoid ? '<span class="badge bg-danger ms-1">Void</span>' : isRefund ? '<span class="badge bg-warning ms-1">Refund</span>' : ''}</h5>
             <small class="text-muted">${U.esc(info.name)} · ${U.inr(p.amount)} · ${U.fmtDate(p.date)}</small>
           </div>
           <div class="d-flex gap-2 flex-wrap">
             ${Docs.actionsHtml()}
-            ${!isVoid && !invoice && p.receipt_no ? '<button class="btn btn-sm btn-outline-danger" id="pay-void"><i class="bx bx-block me-1"></i>Void</button>' : ''}
+            ${!isVoid && !isRefund && !invoice && p.receipt_no ? '<button class="btn btn-sm btn-outline-danger" id="pay-void"><i class="bx bx-block me-1"></i>Void</button>' : ''}
           </div>
         </div>
         ${waiting ? `<div class="card-body py-2 small text-muted"><span class="spinner-border spinner-border-sm me-1"></span>${waiting}</div>` : ''}

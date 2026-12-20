@@ -333,12 +333,20 @@ const Metrics = (() => {
     return starts.concat(contains);
   }
 
-  /** order_id → total paid, in one pass over Payments. */
+  /** Signed amount for income: voids count as 0, refunds subtract. */
+  function paymentValue(p) {
+    if (!p || p.status === 'Void') return 0;
+    const amt = Number(p.amount) || 0;
+    return p.status === 'Refund' ? -amt : amt;
+  }
+
+  /** order_id → net paid (receipts minus refunds), in one pass over Payments. */
   function paidByOrder() {
     const map = new Map();
     Store.list('Payments').forEach(p => {
-      if (p.status === 'Void') return;
-      map.set(p.order_id, (map.get(p.order_id) || 0) + (Number(p.amount) || 0));
+      const v = paymentValue(p);
+      if (!v) return;
+      map.set(p.order_id, (map.get(p.order_id) || 0) + v);
     });
     return map;
   }
@@ -347,16 +355,46 @@ const Metrics = (() => {
     return paidByOrder().get(orderId) || 0;
   }
 
+  function paymentsOf(orderId) {
+    return Store.list('Payments').filter(p => p.order_id === orderId);
+  }
+
+  /** Receipts still counting as received (excludes voids and refunds). */
+  function collectedGrossFor(orderId) {
+    return U.round2(paymentsOf(orderId).reduce((s, p) =>
+      (p.status === 'Void' || p.status === 'Refund') ? s : s + (Number(p.amount) || 0), 0));
+  }
+
+  /** Old cancel path voided receipts; those amounts count as already refunded. */
+  function voidedPaidFor(orderId) {
+    return U.round2(paymentsOf(orderId).reduce((s, p) =>
+      p.status === 'Void' && String(p.note || '').indexOf('Refund') !== 0 ? s + (Number(p.amount) || 0) : s, 0));
+  }
+
+  function refundedFor(orderId) {
+    return U.round2(paymentsOf(orderId).reduce((s, p) =>
+      p.status === 'Refund' ? s + (Number(p.amount) || 0) : s, 0));
+  }
+
   /** The order's final invoice that isn't void, if any. */
   function activeInvoiceFor(orderId) {
     return Store.list('Invoices').find(i => i.type === 'Order' && i.order_id === orderId && i.status !== 'Void') || null;
   }
 
+  function cancelInvoiceFor(orderId) {
+    return Store.list('Invoices').find(i => i.type === 'Cancel' && i.order_id === orderId && i.status !== 'Void') || null;
+  }
+
   return {
     CLOSED,
+    paymentValue,
     paidFor,
     paidByOrder,
+    collectedGrossFor,
+    voidedPaidFor,
+    refundedFor,
     activeInvoiceFor,
+    cancelInvoiceFor,
     itemMemory,
     eventDescMemory,
 
@@ -423,8 +461,8 @@ const Metrics = (() => {
       const sales = orderSales + eventSales
         + customInvoices.reduce((s, i) => s + (Number(i.total) || 0), 0);
       const collected = Store.list('Payments')
-        .filter(p => p.status !== 'Void' && String(p.date).startsWith(month))
-        .reduce((s, p) => s + (Number(p.amount) || 0), 0);
+        .filter(p => String(p.date).startsWith(month))
+        .reduce((s, p) => s + paymentValue(p), 0);
       const paid = paidByOrder();
       const dues = orders.map(o => Math.max(0, (Number(o.total) || 0) - (paid.get(o.id) || 0))).filter(d => d > 0);
       const pending = dues.reduce((s, d) => s + d, 0);
@@ -487,7 +525,7 @@ const Search = (() => {
         title: 'Invoices', icon: 'bx-receipt', tone: 'amber',
         rows: Store.list('Invoices').filter(i => has(i.invoice_no, i.buyer_name) || phone(i.buyer_contact))
           .sort((a, b) => recent(a, b, 'date'))
-          .map(i => ({ href: `#/invoices/${encodeURIComponent(i.id)}`, title: `${i.invoice_no || 'Invoice'} · ${i.buyer_name || ''}`, sub: `${U.fmtDate(i.date)} · ${U.inr(i.total)}${i.status === 'Void' ? ' · Void' : ''}` }))
+          .map(i => ({ href: `#/invoices/${encodeURIComponent(i.id)}`, title: `${i.invoice_no || 'Invoice'} · ${i.buyer_name || ''}`, sub: `${U.fmtDate(i.date)} · ${U.inr(i.total)}${i.status === 'Void' ? ' · Void' : i.type === 'Cancel' ? ' · Cancelled' : ''}` }))
       },
       {
         title: 'Receipts', icon: 'bx-wallet', tone: 'green',
