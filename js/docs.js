@@ -138,8 +138,16 @@ const Docs = (() => {
     const orderNote = orderNotesNote(order);
     const voidNote = isVoid && inv.void_reason ? `Voided: ${inv.void_reason}` : '';
     const cancelReason = isCancel && inv.cancel_reason ? `Reason: ${inv.cancel_reason}` : '';
-    const paid = U.round2(inv.paid_amount != null && inv.paid_amount !== '' ? inv.paid_amount : total);
-    const refund = U.round2(inv.refund_amount);
+    const received = order ? U.round2(Metrics.collectedGrossFor(order.id) + Metrics.refundedFor(order.id)) : 0;
+    const storedPaid = inv.paid_amount != null && inv.paid_amount !== '' ? U.round2(inv.paid_amount) : 0;
+    const paid = isCancel
+      ? (received > 0 ? received : storedPaid)
+      : total;
+    const storedRefund = U.round2(inv.refund_amount);
+    const recordedRefund = order ? U.round2(Metrics.refundedFor(order.id)) : 0;
+    const refund = isCancel
+      ? (recordedRefund > 0 ? recordedRefund : (storedRefund <= paid + 0.001 ? storedRefund : 0))
+      : storedRefund;
     const retained = U.round2(Math.max(0, paid - refund));
     return {
       kind: 'invoice', size: 'a4', title: isCancel ? 'Cancel Invoice' : 'Invoice',

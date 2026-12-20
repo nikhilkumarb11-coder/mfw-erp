@@ -248,7 +248,7 @@ Views.invoices = (() => {
           <a href="${order ? `#/orders/${encodeURIComponent(order.id)}` : '#/invoices'}" class="btn btn-icon btn-sm btn-text-secondary" aria-label="Back"><i class="bx bx-arrow-back"></i></a>
           <div class="me-auto min-w-0">
             <h5 class="mb-0">${isCancel ? 'Cancel invoice' : 'Invoice'} ${invNo(inv)} ${isVoid ? '<span class="badge bg-danger ms-1">Void</span>' : isCancel ? '<span class="badge bg-danger ms-1">Cancelled</span>' : ''}</h5>
-            <small class="text-muted">${U.esc(inv.buyer_name)} · ${U.inr(isCancel ? inv.refund_amount : inv.total)} · ${U.fmtDate(inv.date)} · ${inv.type === 'Custom' ? 'Custom' : `${order && order.kind === 'Event' ? 'Event' : 'Order'} ${U.esc(order ? order.order_no : '')}`}</small>
+            <small class="text-muted">${U.esc(inv.buyer_name)} · ${U.inr(isCancel ? Docs.invoice(inv).totals.find(t => t[0] === 'Refund Given')[1] : inv.total)} · ${U.fmtDate(inv.date)} · ${inv.type === 'Custom' ? 'Custom' : `${order && order.kind === 'Event' ? 'Event' : 'Order'} ${U.esc(order ? order.order_no : '')}`}</small>
           </div>
           <div class="d-flex gap-2 flex-wrap">
             ${Docs.actionsHtml()}
@@ -256,7 +256,7 @@ Views.invoices = (() => {
           </div>
         </div>
         ${waiting ? `<div class="card-body py-2 small text-muted"><span class="spinner-border spinner-border-sm me-1"></span>${waiting}</div>` : ''}
-        ${isCancel && inv.cancel_reason ? `<div class="card-body py-2 small">Reason: ${U.esc(inv.cancel_reason)}${inv.refund_amount ? ` · Refund ${U.inr(inv.refund_amount)}` : ''}</div>` : ''}
+        ${isCancel && inv.cancel_reason ? `<div class="card-body py-2 small">Reason: ${U.esc(inv.cancel_reason)} · Refund ${U.inr(Docs.invoice(inv).totals.find(t => t[0] === 'Refund Given')[1])}</div>` : ''}
         ${isVoid && inv.void_reason ? `<div class="card-body py-2 small text-danger">Voided: ${U.esc(inv.void_reason)}</div>` : ''}
       </div>
       <div id="doc-preview"></div>`;
@@ -295,7 +295,12 @@ Views.invoices = (() => {
       const reason = form.querySelector('#void-reason').value.trim();
       if (!reason) { form.classList.add('was-validated'); return; }
       modal.hide();
-      await Store.save('Invoices', { id: inv.id, status: 'Void', void_reason: reason });
+      const entries = [['Invoices', { id: inv.id, status: 'Void', void_reason: reason }]];
+      if (inv.type === 'Cancel' && inv.order_id) {
+        Store.list('Payments').filter(p => p.order_id === inv.order_id && p.status === 'Refund')
+          .forEach(p => entries.push(['Payments', { id: p.id, status: 'Void' }]));
+      }
+      await Store.saveMany(entries);
       UI.toast('Invoice voided', 'warning');
     });
     el.addEventListener('shown.bs.modal', () => form.querySelector('#void-reason').focus());

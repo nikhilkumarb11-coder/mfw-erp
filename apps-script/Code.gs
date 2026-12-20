@@ -12,7 +12,7 @@
  * full download (withData) and "batch" can carry the next pull (since).
  */
 
-const API_VERSION = '0.5.7';
+const API_VERSION = '0.5.8';
 const TOKEN_DAYS = 30;
 const SYNC_OVERLAP_MS = 15000;
 const MAX_LOGIN_FAILS = 8;
@@ -190,16 +190,22 @@ const VALIDATORS = {
       if (refund < 0) throw invalid_("Refund can't be negative");
       const collected = collectedGross_(ctx, row.order_id);
       const voided = voidedPaid_(ctx, row.order_id);
-      const refunded = round2_(refundedFor_(ctx, row.order_id) + voided);
-      if (refund > collected + voided + 0.001) {
-        throw invalid_('Refund ₹' + refund + ' is more than the ₹' + round2_(collected + voided) + ' already paid');
+      const refunded = refundedFor_(ctx, row.order_id);
+      const received = round2_(collected + refunded);
+      // Voided receipts are not refunds. A mistaken ₹1,00,000 void must not become the cancel refund.
+      const maxRefund = received > 0 ? received : voided;
+      if (refund > maxRefund + 0.001) {
+        throw invalid_('Refund ₹' + refund + ' is more than the ₹' + maxRefund + ' received');
       }
-      if (Math.abs(refund - refunded) > 0.001) {
+      if (refunded > 0 && Math.abs(refund - refunded) > 0.001) {
         throw invalid_('Refund on the cancel invoice must match the refund recorded');
+      }
+      if (refunded <= 0 && refund > 0 && collected > 0.001) {
+        throw invalid_('Record the refund before issuing the cancel invoice');
       }
       row.total = round2_(order.total);
       row.refund_amount = refund;
-      row.paid_amount = round2_(collected + voided);
+      row.paid_amount = received > 0 ? received : voided;
       row.cancel_reason = String(row.cancel_reason).trim();
     } else {
       throw invalid_('Unknown invoice type');

@@ -424,8 +424,10 @@ Views.orders = (() => {
     const payments = allPayments.filter(p => p.status !== 'Void');
     const paid = U.round2(Metrics.paidFor(id));
     const held = Math.max(0, paid);
-    const alreadyRefunded = U.round2(Metrics.refundedFor(id) + Metrics.voidedPaidFor(id));
-    const collectedGross = U.round2(Metrics.collectedGrossFor(id) + Metrics.voidedPaidFor(id));
+    const alreadyRefunded = U.round2(Metrics.refundedFor(id));
+    const collectedGross = U.round2(Metrics.collectedGrossFor(id) + alreadyRefunded);
+    const voidedGross = U.round2(Metrics.voidedPaidFor(id));
+    const maxRefundNow = held > 0 ? held : (cancelled ? voidedGross : 0);
     const total = U.round2(o.total);
     const balance = U.round2(total - paid);
     const state = Metrics.paymentState(total, paid);
@@ -435,6 +437,9 @@ Views.orders = (() => {
     const due = dueText(o);
     const invoice = Metrics.activeInvoiceFor(id);
     const cancelInvoice = Metrics.cancelInvoiceFor(id);
+    const shownRefund = cancelInvoice && U.round2(cancelInvoice.refund_amount) <= collectedGross + 0.001
+      ? U.round2(cancelInvoice.refund_amount)
+      : alreadyRefunded;
     const invoiceChanged = invoice && Views.invoices.changedSince(invoice, o);
     const agreement = Views.agreements.forOrder(id);
     const quote = o.source_quotation_id ? Store.get('Quotations', o.source_quotation_id) : null;
@@ -470,7 +475,8 @@ Views.orders = (() => {
           </table>`;
 
     el.innerHTML = `
-      ${cancelled ? `<div class="alert alert-dark">This ${noun.toLowerCase()} is cancelled.${cancelInvoice && cancelInvoice.cancel_reason ? ` Reason: ${U.esc(cancelInvoice.cancel_reason)}.` : ''}${alreadyRefunded ? ` Refund ${U.inr(alreadyRefunded)}.` : ''}</div>` : ''}
+      ${cancelled ? `<div class="alert alert-dark">This ${noun.toLowerCase()} is cancelled.${cancelInvoice && cancelInvoice.cancel_reason ? ` Reason: ${U.esc(cancelInvoice.cancel_reason)}.` : ''}${shownRefund ? ` Refund ${U.inr(shownRefund)}.` : ''}</div>` : ''}
+      ${cancelInvoice && U.round2(cancelInvoice.refund_amount) > collectedGross + 0.001 ? `<div class="alert alert-warning">Cancel invoice ${U.esc(cancelInvoice.invoice_no || '')} shows a refund larger than the amount received. Void that invoice, then generate it again with the refund actually given.</div>` : ''}
       ${invoiceChanged ? `<div class="alert alert-warning d-flex gap-2"><i class="bx bx-error fs-5"></i>
         <div>This ${noun.toLowerCase()} changed after invoice ${U.esc(invoice.invoice_no || '')} was issued. Open the invoice and void it if a corrected one is needed.</div></div>` : ''}
       <div class="card mb-4">
@@ -514,7 +520,7 @@ Views.orders = (() => {
             <div class="card-body">
               <div class="money-row"><span>Total</span><strong>${U.inr(total)}</strong></div>
               <div class="money-row"><span>Paid</span><strong class="text-success">${U.inr(paid)}</strong></div>
-              ${alreadyRefunded ? `<div class="money-row"><span>Refunded</span><strong class="text-danger">${U.inr(alreadyRefunded)}</strong></div>` : ''}
+              ${shownRefund ? `<div class="money-row"><span>Refunded</span><strong class="text-danger">${U.inr(shownRefund)}</strong></div>` : ''}
               <div class="money-row money-row-total"><span>Balance</span><strong class="${balance > 0 ? 'text-danger' : 'text-success'}">${cancelled ? '—' : U.inr(balance)}</strong></div>
               ${!cancelled && balance > 0 ? `<a href="#/payments/new/${encodeURIComponent(id)}" class="btn btn-primary w-100 mt-3"><i class="bx bx-plus me-1"></i>Add payment</a>` : ''}
               ${invoiceBtn}
@@ -548,8 +554,8 @@ Views.orders = (() => {
                 <div class="modal-header"><h5 class="modal-title">${U.esc(title)}</h5>
                   <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button></div>
                 <div class="modal-body">
-                  <p class="small text-muted mb-3">${collectedGross > 0
-                    ? `${U.inr(collectedGross)} was collected. Refund cannot be more than ${U.inr(locked ? fixedRefund : maxRefund)}.`
+                  <p class="small text-muted mb-3">${(collectedGross || maxRefund) > 0
+                    ? `${U.inr(collectedGross || maxRefund)} was received. Refund cannot be more than ${U.inr(locked ? fixedRefund : maxRefund)}.`
                     : 'No payment was collected. A cancel invoice will still be issued.'}</p>
                   <label class="form-label" for="cancel-refund">Refund given *</label>
                   <input class="form-control" id="cancel-refund" type="number" min="0" step="0.01" inputmode="decimal"
@@ -577,7 +583,7 @@ Views.orders = (() => {
           const refundOk = refund >= 0 && refund <= (locked ? fixedRefund : maxRefund) + 0.001;
           form.querySelector('#cancel-refund').setCustomValidity(refundOk ? '' : 'bad');
           if (!reason || !refundOk) { form.classList.add('was-validated'); return; }
-          result = { reason, refundNow: locked ? 0 : refund, invoiceRefund: locked ? U.round2(fixedRefund) : U.round2(alreadyRefunded + refund) };
+          result = { reason, refundNow: locked || !(held > 0) ? 0 : refund, invoiceRefund: locked ? U.round2(fixedRefund) : U.round2(alreadyRefunded + refund) };
           modal.hide();
         });
         el.addEventListener('shown.bs.modal', () => form.querySelector(locked ? '#cancel-reason' : '#cancel-refund').focus());
@@ -598,7 +604,7 @@ Views.orders = (() => {
         }]);
       }
       const built = Views.invoices.cancelInvoiceEntries(o, {
-        refund: invoiceRefund, reason, paid: collectedGross
+        refund: invoiceRefund, reason, paid: collectedGross || voidedGross
       });
       entries.push(...built.entries);
       await Store.saveMany(entries);
@@ -623,12 +629,11 @@ Views.orders = (() => {
 
     async function generateCancelInvoice() {
       const hasRefundRow = allPayments.some(p => p.status === 'Refund');
-      const lockRefund = hasRefundRow || (alreadyRefunded > 0 && !(held > 0));
       const details = await askCancelDetails({
         title: 'Generate cancel invoice',
         confirmText: 'Generate cancel invoice',
-        maxRefund: held,
-        fixedRefund: lockRefund ? alreadyRefunded : null
+        maxRefund: maxRefundNow,
+        fixedRefund: hasRefundRow ? alreadyRefunded : null
       });
       if (!details) return;
       const invId = await saveCancel({ ...details, markCancelled: false });

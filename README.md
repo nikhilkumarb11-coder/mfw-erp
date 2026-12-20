@@ -34,7 +34,7 @@ Version: New version → Deploy**. The URL stays the same.
 After deploying schema changes (e.g. Order/Event `kind`, quotation `terms_text`, cancel invoice `refund_amount`):
 1. Reload the Sheet so the **MFW ERP** menu refreshes.
 2. **MFW ERP → Repair missing columns** (or **Run setup**). You should get an alert listing added columns.
-3. Open the Web App URL in a browser — JSON should show `"features":{"orderKind":true,"quotationTerms":true,"cancelInvoice":true}` (version `0.5.7`+).
+3. Open the Web App URL in a browser — JSON should show `"features":{"orderKind":true,"quotationTerms":true,"cancelInvoice":true}` (version `0.5.8`+).
 
 ### 2. GitHub Pages
 1. Create a repository on GitHub (public, unless you have a paid plan).
