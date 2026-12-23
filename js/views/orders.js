@@ -427,11 +427,11 @@ Views.orders = (() => {
     const alreadyRefunded = U.round2(Metrics.refundedFor(id));
     const collectedGross = U.round2(Metrics.collectedGrossFor(id) + alreadyRefunded);
     const voidedGross = U.round2(Metrics.voidedPaidFor(id));
+    const cancelled = o.status === 'Cancelled';
     const maxRefundNow = held > 0 ? held : (cancelled ? voidedGross : 0);
     const total = U.round2(o.total);
     const balance = U.round2(total - paid);
     const state = Metrics.paymentState(total, paid);
-    const cancelled = o.status === 'Cancelled';
     const event = isEvent(o);
     const noun = event ? 'Event' : 'Order';
     const due = dueText(o);
